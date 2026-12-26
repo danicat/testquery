@@ -36,7 +36,6 @@ const DefaultMaxCellWidth = 80
 type config struct {
 	noTruncate   bool
 	maxCellWidth int
-	args         []any
 }
 
 type Option func(*config)
@@ -44,12 +43,6 @@ type Option func(*config)
 func WithNoTruncate(noTruncate bool) Option {
 	return func(c *config) {
 		c.noTruncate = noTruncate
-	}
-}
-
-func WithArgs(args ...any) Option {
-	return func(c *config) {
-		c.args = args
 	}
 }
 
@@ -61,7 +54,7 @@ func Execute(w io.Writer, db *sql.DB, query string, format string, opts ...Optio
 		opt(&cfg)
 	}
 
-	rows, err := db.Query(query, cfg.args...)
+	rows, err := db.Query(query)
 	if err != nil {
 		return formatQueryError(db, query, err)
 	}
