@@ -25,13 +25,33 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"strings"
 )
+
+// ValidatePattern rejects package patterns that could be parsed as go list flags.
+func ValidatePattern(specifier string) error {
+	if specifier == "" {
+		return nil
+	}
+	if strings.HasPrefix(specifier, "-") {
+		return fmt.Errorf("invalid package pattern %q: package patterns must not start with '-'", specifier)
+	}
+	for _, r := range specifier {
+		if r == 0 || r < 0x20 || r == 0x7f {
+			return fmt.Errorf("invalid package pattern %q: contains control characters", specifier)
+		}
+	}
+	return nil
+}
 
 // ListPackages returns a list of packages matching the given specifier.
 func ListPackages(specifier string) ([]string, error) {
+	if err := ValidatePattern(specifier); err != nil {
+		return nil, err
+	}
 	args := []string{"list", "-json"}
 	if specifier != "" {
-		args = append(args, specifier)
+		args = append(args, "--", specifier)
 	}
 
 	cmd := exec.Command("go", args...)

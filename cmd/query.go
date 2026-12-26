@@ -21,15 +21,17 @@
 package cmd
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/danicat/testquery/internal/database"
 	"github.com/danicat/testquery/internal/pkgpattern"
 	"github.com/danicat/testquery/internal/query"
-	_ "github.com/mattn/go-sqlite3"
+	sqlite3 "github.com/mattn/go-sqlite3"
 	"github.com/spf13/cobra"
 )
 
@@ -104,11 +106,65 @@ func RunQueryInMemoryWithOptions(w io.Writer, q, pkg, format string, perTestCove
 	}
 	defer func() { _ = db.Close() }()
 
+	// Pin to a single connection so the in-memory database and the read-only
+	// authorizer installed below apply to every user statement executed.
+	db.SetMaxOpenConns(1)
+
 	if err := RunCollectWithOptions(db, pkg, perTestCoverage); err != nil {
 		return fmt.Errorf("failed to collect data: %w", err)
 	}
 
+	if err := lockDownReadOnly(db); err != nil {
+		return fmt.Errorf("failed to restrict database to read-only mode: %w", err)
+	}
+
 	return query.Execute(w, db, q, format, opts...)
+}
+
+func lockDownReadOnly(db *sql.DB) error {
+	if _, err := db.Exec(`PRAGMA query_only = ON`); err != nil {
+		return err
+	}
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+
+	return conn.Raw(func(driverConn any) error {
+		sc, ok := driverConn.(*sqlite3.SQLiteConn)
+		if !ok {
+			return fmt.Errorf("unexpected driver connection type %T", driverConn)
+		}
+		sc.RegisterAuthorizer(readOnlyAuthorizer)
+		return nil
+	})
+}
+
+// SQLite authorizer action and return codes from sqlite3.h.
+const (
+	sqliteAuthOK    = 0
+	sqliteAuthDeny  = 1
+	sqlitePragma    = 19
+	sqliteRead      = 20
+	sqliteSelect    = 21
+	sqliteFunction  = 31
+	sqliteRecursive = 33
+)
+
+func readOnlyAuthorizer(op int, arg1, _ string, _ string) int {
+	switch op {
+	case sqliteSelect, sqliteRead, sqliteFunction, sqliteRecursive:
+		return sqliteAuthOK
+	case sqlitePragma:
+		if strings.EqualFold(arg1, "table_info") || strings.EqualFold(arg1, "table_xinfo") {
+			return sqliteAuthOK
+		}
+		return sqliteAuthDeny
+	default:
+		// Denies ATTACH, DETACH, writes, DDL, VACUUM, LOAD_EXTENSION, etc.
+		return sqliteAuthDeny
+	}
 }
 
 func RunCollect(db *sql.DB, pkgSpecifier string) error {

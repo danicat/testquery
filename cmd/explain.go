@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/danicat/testquery/internal/query"
 	"github.com/spf13/cobra"
 )
 
@@ -58,22 +59,29 @@ Example:
 			return fmt.Errorf("invalid line number: %v", err)
 		}
 
-		q := fmt.Sprintf(`
-			SELECT DISTINCT test_name 
-			FROM test_coverage 
-			WHERE (file = '%s' OR file LIKE '%%/%s')
-			AND start_line <= %d 
-			AND end_line >= %d 
-			AND count > 0
-			ORDER BY test_name ASC`,
-			filename, filename, line, line)
+		q, qArgs := buildExplainQuery(filename, line)
+		opt := query.WithArgs(qArgs...)
 
 		if dbFile != "" {
-			return runQuery(q, dbFile, "table")
+			return runQuery(q, dbFile, "table", opt)
 		}
 
-		return RunQueryInMemoryWithOptions(os.Stdout, q, pkg, "table", true)
+		return RunQueryInMemoryWithOptions(os.Stdout, q, pkg, "table", true, opt)
 	},
+}
+
+func buildExplainQuery(filename string, line int) (string, []any) {
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(filename)
+	likePattern := "%/" + escaped
+	q := `
+		SELECT DISTINCT test_name
+		FROM test_coverage
+		WHERE (file = ? OR file LIKE ? ESCAPE '\')
+		AND start_line <= ?
+		AND end_line >= ?
+		AND count > 0
+		ORDER BY test_name ASC`
+	return q, []any{filename, likePattern, line, line}
 }
 
 func init() {

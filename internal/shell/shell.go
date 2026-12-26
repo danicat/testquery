@@ -25,16 +25,45 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/chzyer/readline"
 	"github.com/danicat/testquery/internal/query"
 )
 
+func historyFilePath() (string, error) {
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve user config directory: %w", err)
+	}
+	dir := filepath.Join(configDir, "testquery")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("failed to create history directory: %w", err)
+	}
+	path := filepath.Join(dir, "history")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("failed to prepare history file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("failed to close history file: %w", err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return "", fmt.Errorf("failed to set history file permissions: %w", err)
+	}
+	return path, nil
+}
+
 func Prompt(ctx context.Context, db *sql.DB, r io.Reader, w io.Writer) error {
+	histPath, err := historyFilePath()
+	if err != nil {
+		return err
+	}
 	rl, err := readline.NewEx(&readline.Config{
 		Prompt:                 "> ",
-		HistoryFile:            "/tmp/testquery-history",
+		HistoryFile:            histPath,
 		DisableAutoSaveHistory: true,
 		Stdin:                  io.NopCloser(r),
 		Stdout:                 w,
