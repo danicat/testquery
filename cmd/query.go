@@ -21,6 +21,7 @@
 package cmd
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"io"
@@ -29,7 +30,6 @@ import (
 	"github.com/danicat/testquery/internal/database"
 	"github.com/danicat/testquery/internal/pkgpattern"
 	"github.com/danicat/testquery/internal/query"
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/spf13/cobra"
 )
 
@@ -80,7 +80,11 @@ func init() {
 }
 
 func runQuery(q, dbFile, format string, opts ...query.Option) error {
-	db, err := sql.Open("sqlite3", dbFile)
+	return runQueryToWriter(os.Stdout, q, dbFile, format, opts...)
+}
+
+func runQueryToWriter(w io.Writer, q, dbFile, format string, opts ...query.Option) error {
+	db, err := database.OpenReadOnly(dbFile)
 	if err != nil {
 		return fmt.Errorf("failed to open database: %w", err)
 	}
@@ -90,7 +94,7 @@ func runQuery(q, dbFile, format string, opts ...query.Option) error {
 		}
 	}()
 
-	return query.Execute(os.Stdout, db, q, format, opts...)
+	return query.Execute(w, db, q, format, opts...)
 }
 
 func RunQueryInMemory(w io.Writer, q, pkg, format string, opts ...query.Option) error {
@@ -98,7 +102,7 @@ func RunQueryInMemory(w io.Writer, q, pkg, format string, opts ...query.Option) 
 }
 
 func RunQueryInMemoryWithOptions(w io.Writer, q, pkg, format string, perTestCoverage bool, opts ...query.Option) error {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := database.OpenInMemory()
 	if err != nil {
 		return fmt.Errorf("failed to open in-memory database: %w", err)
 	}
@@ -106,6 +110,10 @@ func RunQueryInMemoryWithOptions(w io.Writer, q, pkg, format string, perTestCove
 
 	if err := RunCollectWithOptions(db, pkg, perTestCoverage); err != nil {
 		return fmt.Errorf("failed to collect data: %w", err)
+	}
+
+	if err := database.LockDownReadOnly(context.Background(), db); err != nil {
+		return fmt.Errorf("failed to lock down database: %w", err)
 	}
 
 	return query.Execute(w, db, q, format, opts...)

@@ -25,16 +25,76 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/chzyer/readline"
 	"github.com/danicat/testquery/internal/query"
 )
 
+func historyFilePath() (string, error) {
+	configDir, err := os.UserConfigDir()
+	if err != nil || configDir == "" {
+		return "", fmt.Errorf("failed to resolve user config directory: %w", err)
+	}
+
+	dir := filepath.Join(configDir, "testquery")
+	if info, err := os.Lstat(dir); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("refusing to use symlinked history directory %q", dir)
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("history directory path %q is not a directory", dir)
+		}
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("failed to stat history directory %q: %w", dir, err)
+	}
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("failed to create history directory %q: %w", dir, err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", fmt.Errorf("failed to secure history directory %q: %w", dir, err)
+	}
+
+	histPath := filepath.Join(dir, "history")
+	if info, err := os.Lstat(histPath); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("refusing to use symlinked history file %q", histPath)
+		}
+		if info.IsDir() {
+			return "", fmt.Errorf("history file path %q is a directory", histPath)
+		}
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("failed to stat history file %q: %w", histPath, err)
+	}
+
+	f, err := os.OpenFile(histPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("failed to open history file %q: %w", histPath, err)
+	}
+	chmodErr := f.Chmod(0o600)
+	closeErr := f.Close()
+	if chmodErr != nil {
+		return "", fmt.Errorf("failed to secure history file %q: %w", histPath, chmodErr)
+	}
+	if closeErr != nil {
+		return "", fmt.Errorf("failed to close history file %q: %w", histPath, closeErr)
+	}
+
+	return histPath, nil
+}
+
 func Prompt(ctx context.Context, db *sql.DB, r io.Reader, w io.Writer) error {
+	histPath, err := historyFilePath()
+	if err != nil {
+		return fmt.Errorf("failed to prepare shell history: %w", err)
+	}
+
 	rl, err := readline.NewEx(&readline.Config{
 		Prompt:                 "> ",
-		HistoryFile:            "/tmp/testquery-history",
+		HistoryFile:            histPath,
 		DisableAutoSaveHistory: true,
 		Stdin:                  io.NopCloser(r),
 		Stdout:                 w,
@@ -81,6 +141,7 @@ func Prompt(ctx context.Context, db *sql.DB, r io.Reader, w io.Writer) error {
 		cmds = cmds[:0]
 		rl.SetPrompt("> ")
 		_ = rl.SaveHistory(cmd)
+		_ = os.Chmod(histPath, 0o600)
 
 		if err = query.Execute(w, db, cmd, "table"); err != nil {
 			_, _ = fmt.Fprintf(w, "ERROR: %v\n", err)

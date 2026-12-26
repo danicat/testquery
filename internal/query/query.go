@@ -36,6 +36,7 @@ const DefaultMaxCellWidth = 80
 type config struct {
 	noTruncate   bool
 	maxCellWidth int
+	args         []any
 }
 
 type Option func(*config)
@@ -43,6 +44,12 @@ type Option func(*config)
 func WithNoTruncate(noTruncate bool) Option {
 	return func(c *config) {
 		c.noTruncate = noTruncate
+	}
+}
+
+func WithArgs(args ...any) Option {
+	return func(c *config) {
+		c.args = args
 	}
 }
 
@@ -54,7 +61,7 @@ func Execute(w io.Writer, db *sql.DB, query string, format string, opts ...Optio
 		opt(&cfg)
 	}
 
-	rows, err := db.Query(query)
+	rows, err := db.Query(query, cfg.args...)
 	if err != nil {
 		return formatQueryError(db, query, err)
 	}
@@ -178,8 +185,7 @@ func formatQueryError(db *sql.DB, failedQuery string, queryErr error) error {
 }
 
 func getTableColumns(db *sql.DB, tableName string) []string {
-	escaped := strings.ReplaceAll(tableName, `"`, `""`)
-	rows, err := db.Query(fmt.Sprintf(`PRAGMA table_info("%s")`, escaped))
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, tableName)
 	if err != nil {
 		return nil
 	}
@@ -189,12 +195,8 @@ func getTableColumns(db *sql.DB, tableName string) []string {
 
 	var cols []string
 	for rows.Next() {
-		var cid int
-		var name, colType string
-		var notNull int
-		var dfltValue any
-		var pk int
-		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+		var name string
+		if err := rows.Scan(&name); err != nil {
 			continue
 		}
 		cols = append(cols, name)

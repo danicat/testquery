@@ -25,13 +25,46 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"strings"
+	"unicode"
 )
+
+// ValidatePattern rejects unsafe Go package pattern specifiers such as
+// leading-dash flags (CWE-88), whitespace-only strings, and control characters.
+func ValidatePattern(specifier string) error {
+	if specifier == "" {
+		return nil
+	}
+	if strings.TrimSpace(specifier) == "" {
+		return fmt.Errorf("invalid package pattern %q: must not be blank", specifier)
+	}
+	for _, r := range specifier {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("invalid package pattern %q: contains control character", specifier)
+		}
+	}
+	if strings.HasPrefix(specifier, "-") || strings.HasPrefix(strings.TrimSpace(specifier), "-") {
+		return fmt.Errorf("invalid package pattern %q: must not start with '-'", specifier)
+	}
+	return nil
+}
+
+func buildListArgs(specifier string) ([]string, error) {
+	if err := ValidatePattern(specifier); err != nil {
+		return nil, err
+	}
+	args := []string{"list", "-json"}
+	if specifier != "" {
+		args = append(args, "--", specifier)
+	}
+	return args, nil
+}
 
 // ListPackages returns a list of packages matching the given specifier.
 func ListPackages(specifier string) ([]string, error) {
-	args := []string{"list", "-json"}
-	if specifier != "" {
-		args = append(args, specifier)
+	args, err := buildListArgs(specifier)
+	if err != nil {
+		return nil, err
 	}
 
 	cmd := exec.Command("go", args...)

@@ -24,15 +24,22 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/danicat/testquery/internal/database"
 	_ "github.com/mattn/go-sqlite3"
 )
 
 func TestPrompt(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+
 	// Create an in-memory SQLite database
 	db, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
@@ -83,5 +90,155 @@ func TestPrompt(t *testing.T) {
 
 	if !strings.Contains(got, want) {
 		t.Errorf("Prompt() got = %v, want %v", got, want)
+	}
+}
+
+func TestHistoryFilePath_PrivateLocationAndMode(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	histPath, err := historyFilePath()
+	if err != nil {
+		t.Fatalf("historyFilePath() failed: %v", err)
+	}
+
+	if strings.HasPrefix(histPath, "/tmp/") || histPath == "/tmp/testquery-history" {
+		t.Fatalf("historyFilePath() must never use /tmp, got %q", histPath)
+	}
+
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatalf("os.UserConfigDir() failed: %v", err)
+	}
+	wantPath := filepath.Join(configDir, "testquery", "history")
+	if histPath != wantPath {
+		t.Fatalf("historyFilePath() = %q, want %q", histPath, wantPath)
+	}
+
+	dirInfo, err := os.Stat(filepath.Dir(histPath))
+	if err != nil {
+		t.Fatalf("os.Stat(dir) failed: %v", err)
+	}
+	if perm := dirInfo.Mode().Perm(); perm != 0o700 {
+		t.Errorf("history dir perm = %04o, want 0700", perm)
+	}
+
+	fileInfo, err := os.Stat(histPath)
+	if err != nil {
+		t.Fatalf("os.Stat(file) failed: %v", err)
+	}
+	if perm := fileInfo.Mode().Perm(); perm != 0o600 {
+		t.Errorf("history file perm = %04o, want 0600", perm)
+	}
+
+	// Adversarially loosen permissions and verify historyFilePath tightens them back.
+	if err := os.Chmod(filepath.Dir(histPath), 0o755); err != nil {
+		t.Fatalf("Chmod dir failed: %v", err)
+	}
+	if err := os.Chmod(histPath, 0o644); err != nil {
+		t.Fatalf("Chmod file failed: %v", err)
+	}
+	if _, err := historyFilePath(); err != nil {
+		t.Fatalf("historyFilePath() re-check failed: %v", err)
+	}
+	if dirInfo, _ = os.Stat(filepath.Dir(histPath)); dirInfo.Mode().Perm() != 0o700 {
+		t.Errorf("expected dir perm tightened to 0700, got %04o", dirInfo.Mode().Perm())
+	}
+	if fileInfo, _ = os.Stat(histPath); fileInfo.Mode().Perm() != 0o600 {
+		t.Errorf("expected file perm tightened to 0600, got %04o", fileInfo.Mode().Perm())
+	}
+}
+
+func TestHistoryFilePath_RejectsSymlink(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatalf("os.UserConfigDir() failed: %v", err)
+	}
+	dir := filepath.Join(configDir, "testquery")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
+	}
+
+	target := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(target, []byte("sensitive"), 0o600); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	histLink := filepath.Join(dir, "history")
+	if err := os.Symlink(target, histLink); err != nil {
+		t.Fatalf("Symlink failed: %v", err)
+	}
+
+	if path, err := historyFilePath(); err == nil {
+		t.Fatalf("expected symlinked history file to be rejected, got path %q", path)
+	}
+}
+
+func TestHistoryFilePath_FailsFastWithoutTmpFallback(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	if path, err := historyFilePath(); err == nil {
+		t.Fatalf("expected error when user config dir cannot be resolved, got path %q", path)
+	}
+}
+
+func TestPrompt_ReadOnlyBlocksAttachAndWrites(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	db, err := database.OpenInMemory()
+	if err != nil {
+		t.Fatalf("OpenInMemory failed: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(`CREATE TABLE test (id INTEGER, name TEXT); INSERT INTO test VALUES (1, 'safe');`); err != nil {
+		t.Fatalf("seed failed: %v", err)
+	}
+	if err := database.LockDownReadOnly(context.Background(), db); err != nil {
+		t.Fatalf("LockDownReadOnly failed: %v", err)
+	}
+
+	attachPath := filepath.Join(t.TempDir(), "shell-pwned.db")
+	r, w := io.Pipe()
+	go func() {
+		defer func() { _ = w.Close() }()
+		_, _ = fmt.Fprintf(w, "ATTACH DATABASE '%s' AS evil;\n", attachPath)
+		_, _ = io.WriteString(w, "DROP TABLE test;\n")
+		_, _ = io.WriteString(w, "SELECT name FROM test;\n")
+	}()
+
+	var outBuf bytes.Buffer
+	if err := Prompt(context.Background(), db, r, &outBuf); err != nil {
+		t.Fatalf("Prompt failed: %v", err)
+	}
+
+	out := outBuf.String()
+	if strings.Count(out, "ERROR:") < 2 {
+		t.Errorf("expected at least 2 ERROR responses for ATTACH and DROP, got:\n%s", out)
+	}
+	if !strings.Contains(out, "safe") {
+		t.Errorf("expected surviving SELECT to return 'safe', got:\n%s", out)
+	}
+	if _, err := os.Stat(attachPath); !os.IsNotExist(err) {
+		t.Errorf("expected %s not to be created by blocked shell ATTACH", attachPath)
+	}
+
+	// Verify history file remains 0600 after SaveHistory writes.
+	histPath, err := historyFilePath()
+	if err != nil {
+		t.Fatalf("historyFilePath failed: %v", err)
+	}
+	info, err := os.Stat(histPath)
+	if err != nil {
+		t.Fatalf("os.Stat(%s) failed: %v", histPath, err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("post-write history file perm = %04o, want 0600", perm)
 	}
 }

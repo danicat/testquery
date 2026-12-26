@@ -22,12 +22,11 @@ package cmd
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"os"
 
+	"github.com/danicat/testquery/internal/database"
 	"github.com/danicat/testquery/internal/shell"
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/spf13/cobra"
 )
 
@@ -59,7 +58,7 @@ func init() {
 }
 
 func runShell(dbFile string) error {
-	db, err := sql.Open("sqlite3", dbFile)
+	db, err := database.OpenReadOnly(dbFile)
 	if err != nil {
 		return fmt.Errorf("failed to open database: %w", err)
 	}
@@ -73,7 +72,7 @@ func runShell(dbFile string) error {
 }
 
 func runShellInMemory(pkg string) error {
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := database.OpenInMemory()
 	if err != nil {
 		return fmt.Errorf("failed to open in-memory database: %w", err)
 	}
@@ -81,6 +80,10 @@ func runShellInMemory(pkg string) error {
 
 	if err := RunCollect(db, pkg); err != nil {
 		return fmt.Errorf("failed to collect data: %w", err)
+	}
+
+	if err := database.LockDownReadOnly(context.Background(), db); err != nil {
+		return fmt.Errorf("failed to lock down database: %w", err)
 	}
 
 	return shell.Prompt(context.Background(), db, os.Stdin, os.Stdout)
