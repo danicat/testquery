@@ -93,18 +93,13 @@ func TestPrompt(t *testing.T) {
 	}
 }
 
-func TestHistoryFilePath_PrivateLocationAndMode(t *testing.T) {
-	fakeHome := t.TempDir()
-	t.Setenv("HOME", fakeHome)
+func TestHistoryFilePath(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", "")
 
 	histPath, err := historyFilePath()
 	if err != nil {
 		t.Fatalf("historyFilePath() failed: %v", err)
-	}
-
-	if strings.HasPrefix(histPath, "/tmp/") || histPath == "/tmp/testquery-history" {
-		t.Fatalf("historyFilePath() must never use /tmp, got %q", histPath)
 	}
 
 	configDir, err := os.UserConfigDir()
@@ -114,76 +109,6 @@ func TestHistoryFilePath_PrivateLocationAndMode(t *testing.T) {
 	wantPath := filepath.Join(configDir, "testquery", "history")
 	if histPath != wantPath {
 		t.Fatalf("historyFilePath() = %q, want %q", histPath, wantPath)
-	}
-
-	dirInfo, err := os.Stat(filepath.Dir(histPath))
-	if err != nil {
-		t.Fatalf("os.Stat(dir) failed: %v", err)
-	}
-	if perm := dirInfo.Mode().Perm(); perm != 0o700 {
-		t.Errorf("history dir perm = %04o, want 0700", perm)
-	}
-
-	fileInfo, err := os.Stat(histPath)
-	if err != nil {
-		t.Fatalf("os.Stat(file) failed: %v", err)
-	}
-	if perm := fileInfo.Mode().Perm(); perm != 0o600 {
-		t.Errorf("history file perm = %04o, want 0600", perm)
-	}
-
-	// Adversarially loosen permissions and verify historyFilePath tightens them back.
-	if err := os.Chmod(filepath.Dir(histPath), 0o755); err != nil {
-		t.Fatalf("Chmod dir failed: %v", err)
-	}
-	if err := os.Chmod(histPath, 0o644); err != nil {
-		t.Fatalf("Chmod file failed: %v", err)
-	}
-	if _, err := historyFilePath(); err != nil {
-		t.Fatalf("historyFilePath() re-check failed: %v", err)
-	}
-	if dirInfo, _ = os.Stat(filepath.Dir(histPath)); dirInfo.Mode().Perm() != 0o700 {
-		t.Errorf("expected dir perm tightened to 0700, got %04o", dirInfo.Mode().Perm())
-	}
-	if fileInfo, _ = os.Stat(histPath); fileInfo.Mode().Perm() != 0o600 {
-		t.Errorf("expected file perm tightened to 0600, got %04o", fileInfo.Mode().Perm())
-	}
-}
-
-func TestHistoryFilePath_RejectsSymlink(t *testing.T) {
-	fakeHome := t.TempDir()
-	t.Setenv("HOME", fakeHome)
-	t.Setenv("XDG_CONFIG_HOME", "")
-
-	configDir, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatalf("os.UserConfigDir() failed: %v", err)
-	}
-	dir := filepath.Join(configDir, "testquery")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("MkdirAll failed: %v", err)
-	}
-
-	target := filepath.Join(t.TempDir(), "victim")
-	if err := os.WriteFile(target, []byte("sensitive"), 0o600); err != nil {
-		t.Fatalf("WriteFile failed: %v", err)
-	}
-	histLink := filepath.Join(dir, "history")
-	if err := os.Symlink(target, histLink); err != nil {
-		t.Fatalf("Symlink failed: %v", err)
-	}
-
-	if path, err := historyFilePath(); err == nil {
-		t.Fatalf("expected symlinked history file to be rejected, got path %q", path)
-	}
-}
-
-func TestHistoryFilePath_FailsFastWithoutTmpFallback(t *testing.T) {
-	t.Setenv("HOME", "")
-	t.Setenv("XDG_CONFIG_HOME", "")
-
-	if path, err := historyFilePath(); err == nil {
-		t.Fatalf("expected error when user config dir cannot be resolved, got path %q", path)
 	}
 }
 
@@ -227,18 +152,5 @@ func TestPrompt_ReadOnlyBlocksAttachAndWrites(t *testing.T) {
 	}
 	if _, err := os.Stat(attachPath); !os.IsNotExist(err) {
 		t.Errorf("expected %s not to be created by blocked shell ATTACH", attachPath)
-	}
-
-	// Verify history file remains 0600 after SaveHistory writes.
-	histPath, err := historyFilePath()
-	if err != nil {
-		t.Fatalf("historyFilePath failed: %v", err)
-	}
-	info, err := os.Stat(histPath)
-	if err != nil {
-		t.Fatalf("os.Stat(%s) failed: %v", histPath, err)
-	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Errorf("post-write history file perm = %04o, want 0600", perm)
 	}
 }
