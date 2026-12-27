@@ -6,7 +6,13 @@ Test Query (tq) is a command line tool to query Go test results with a SQL inter
 
 ## Demo
 
-https://github.com/user-attachments/assets/b6ed5637-392c-4686-9405-fd174e559582
+A repeatable terminal showcase script lives in [demo/showcase.tape](demo/showcase.tape) and walks through `tq build`, `tq schema`, `tq query`, `tq explain`, and `tq shell` against the sample package in `testdata/`.
+
+To build `tq` and render `out/showcase.mp4` locally with [Charm VHS](https://github.com/charmbracelet/vhs):
+
+```sh
+make build && vhs demo/showcase.tape
+```
 
 ## History
 
