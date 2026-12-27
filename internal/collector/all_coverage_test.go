@@ -58,25 +58,16 @@ func Div(a, b int) (int, error) {
 		t.Fatalf("Failed to write div.go: %v", err)
 	}
 
-	coverageFile := filepath.Join(tmpDir, "coverage.out")
+	coverageFile := filepath.Join(t.TempDir(), "custom-coverage.out")
 	coverageData := fmt.Sprintf(`mode: set
 %s:7.52,10.6 2 1
 %s:12.2,12.31 1 1
 `, "example.com/testmod/div.go", "example.com/testmod/div.go")
 	if err := os.WriteFile(coverageFile, []byte(coverageData), 0644); err != nil {
-		t.Fatalf("Failed to write coverage.out: %v", err)
+		t.Fatalf("Failed to write coverage file: %v", err)
 	}
 
-	oldWd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("Failed to get current working directory: %v", err)
-	}
-	if err := os.Chdir(tmpDir); err != nil {
-		t.Fatalf("Failed to change directory: %v", err)
-	}
-	defer func() { _ = os.Chdir(oldWd) }()
-
-	coverageResults, err := collectCoverageResults([]string{"./..."})
+	coverageResults, err := collectCoverageResults([]string{tmpDir}, coverageFile)
 	if err != nil {
 		t.Fatalf("collectCoverageResults failed: %v", err)
 	}

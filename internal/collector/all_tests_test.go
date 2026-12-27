@@ -21,7 +21,10 @@
 package collector
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -102,5 +105,59 @@ func TestSubtestHierarchyEnrichment(t *testing.T) {
 	standalone := byName["TestStandalone"]
 	if standalone.IsParent != 0 || standalone.IsSubtest != 0 || standalone.ParentTest != nil {
 		t.Errorf("unexpected TestStandalone hierarchy: %+v", standalone)
+	}
+}
+
+func TestCollectTestResults_SurfacesCompileErrors(t *testing.T) {
+	tmpDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module example.com/broken\n\ngo 1.24\n"), 0644); err != nil {
+		t.Fatalf("write go.mod failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "broken.go"), []byte("package broken\nfunc Bad() { undefinedSymbol() }\n"), 0644); err != nil {
+		t.Fatalf("write broken.go failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "broken_test.go"), []byte("package broken\nimport \"testing\"\nfunc TestBad(t *testing.T) { Bad() }\n"), 0644); err != nil {
+		t.Fatalf("write broken_test.go failed: %v", err)
+	}
+
+	_, err := collectTestResults([]string{tmpDir}, "")
+	if err == nil {
+		t.Fatalf("expected compile error from collectTestResults, got nil")
+	}
+	if !strings.Contains(err.Error(), "undefined") && !strings.Contains(err.Error(), "go test failed") {
+		t.Errorf("expected clear compile error message, got: %v", err)
+	}
+}
+
+func TestCollectTestResults_MixedBuildFailAndTestFail(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/mixed\n\ngo 1.24\n"), 0644); err != nil {
+		t.Fatalf("write go.mod failed: %v", err)
+	}
+
+	failingDir := filepath.Join(root, "failing")
+	brokenDir := filepath.Join(root, "broken")
+	for _, d := range []string{failingDir, brokenDir} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatalf("MkdirAll(%s) failed: %v", d, err)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(failingDir, "fail_test.go"), []byte("package failing\nimport \"testing\"\nfunc TestIntentionalFail(t *testing.T) { t.Fatal(\"boom\") }\n"), 0644); err != nil {
+		t.Fatalf("write fail_test.go failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(brokenDir, "broken.go"), []byte("package broken\nfunc Broken() { noSuchFunc() }\n"), 0644); err != nil {
+		t.Fatalf("write broken.go failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(brokenDir, "broken_test.go"), []byte("package broken\nimport \"testing\"\nfunc TestBroken(t *testing.T) { Broken() }\n"), 0644); err != nil {
+		t.Fatalf("write broken_test.go failed: %v", err)
+	}
+
+	_, err := collectTestResults([]string{failingDir, brokenDir}, "")
+	if err == nil {
+		t.Fatalf("expected build failure error when one package fails to compile alongside a failing test package, got nil")
+	}
+	if !strings.Contains(err.Error(), "noSuchFunc") && !strings.Contains(err.Error(), "go test failed") {
+		t.Errorf("expected compile failure details in error, got: %v", err)
 	}
 }

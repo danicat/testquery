@@ -21,14 +21,17 @@
 package collector
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"golang.org/x/tools/cover"
@@ -105,35 +108,37 @@ func collectTestCoverageResults(pkgDirs []string, testResults []TestEvent) ([]Te
 		testPkgNorm := mc.normalizePackage(pkgName)
 
 		// Precompile coverage-instrumented test binary once for this package.
-		testBin := filepath.Join(tmpDir, fmt.Sprintf("pkg_%d_%s.test", pkgIdx, sanitizeTestName(pkgName)))
-		buildCmd := exec.Command("go", "test", "-c", "-cover", "-o", testBin, pkgDir)
+		ext := ""
+		if runtime.GOOS == "windows" {
+			ext = ".exe"
+		}
+		testBin := filepath.Join(tmpDir, fmt.Sprintf("pkg_%d_%s.test%s", pkgIdx, sanitizeTestName(pkgName), ext))
+		pkgArg := mc.relativePackageArg(pkgDir)
+		buildCmd := exec.Command("go", "test", "-c", "-cover", "-o", testBin, pkgArg)
 		if mc.projectRoot != "" {
 			buildCmd.Dir = mc.projectRoot
 		}
-		hasTestBin := buildCmd.Run() == nil
+		var buildStderr bytes.Buffer
+		buildCmd.Stderr = &buildStderr
+		if err := buildCmd.Run(); err != nil {
+			return nil, fmt.Errorf("failed to compile test binary for %s: %w: %s", pkgName, err, strings.TrimSpace(buildStderr.String()))
+		}
 
 		for testIdx, test := range pkgTests {
 			coverageFile := filepath.Join(tmpDir, fmt.Sprintf("cov_%d_%d_%s.out", pkgIdx, testIdx, sanitizeTestName(test.Test)))
 			runRegex := buildTestRunRegex(test.Test)
 
-			var cmd *exec.Cmd
-			if hasTestBin {
-				cmd = exec.Command(testBin, "-test.run", runRegex, "-test.coverprofile="+coverageFile)
-				cmd.Dir = pkgDir
-			} else {
-				cmd = exec.Command("go", "test", pkgDir, "-run", runRegex, "-coverprofile="+coverageFile)
-				if mc.projectRoot != "" {
-					cmd.Dir = mc.projectRoot
-				}
-			}
+			cmd := exec.Command(testBin, "-test.run", runRegex, "-test.coverprofile="+coverageFile)
+			cmd.Dir = pkgDir
 
 			if runErr := cmd.Run(); runErr != nil {
 				_ = os.Remove(coverageFile)
-				if _, ok := runErr.(*exec.ExitError); ok {
+				var exitErr *exec.ExitError
+				if errors.As(runErr, &exitErr) {
 					log.Printf("test failed, skipping coverage for %s", test.Test)
 					continue
 				}
-				return nil, fmt.Errorf("failed to run go test for coverage: %w", runErr)
+				return nil, fmt.Errorf("failed to run test binary for coverage: %w", runErr)
 			}
 
 			profiles, parseErr := cover.ParseProfiles(coverageFile)
@@ -193,7 +198,7 @@ func PopulateTestCoverageResults(ctx context.Context, db *sql.DB, pkgDirs []stri
 		return fmt.Errorf("failed to collect coverage results by test: %w", err)
 	}
 
-	stmt, err := db.PrepareContext(ctx, `INSERT INTO test_coverage (test_package, test_name, package, file, start_line, start_col, end_line, end_col, stmt_num, count, function_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`)
+	stmt, err := db.Prepare(`INSERT INTO test_coverage (test_package, test_name, package, file, start_line, start_col, end_line, end_col, stmt_num, count, function_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`)
 	if err != nil {
 		return fmt.Errorf("failed to prepare statement: %w", err)
 	}
@@ -202,7 +207,7 @@ func PopulateTestCoverageResults(ctx context.Context, db *sql.DB, pkgDirs []stri
 	}()
 
 	for _, result := range testCoverageResults {
-		_, err := stmt.ExecContext(ctx, result.TestPackage, result.TestName, result.Package, result.File, result.StartLine, result.StartColumn, result.EndLine, result.EndColumn, result.StatementNumber, result.Count, result.FunctionName)
+		_, err := stmt.Exec(result.TestPackage, result.TestName, result.Package, result.File, result.StartLine, result.StartColumn, result.EndLine, result.EndColumn, result.StatementNumber, result.Count, result.FunctionName)
 		if err != nil {
 			return fmt.Errorf("failed to insert test coverage results for test %q: %w", result.TestName, err)
 		}

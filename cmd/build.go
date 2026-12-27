@@ -54,7 +54,10 @@ func init() {
 }
 
 func runBuild(dbFile, pkgSpecifier string, force, perTestCoverage bool) error {
-	if _, err := os.Stat(dbFile); err == nil {
+	if info, err := os.Stat(dbFile); err == nil {
+		if info.IsDir() {
+			return fmt.Errorf("database path %q is a directory", dbFile)
+		}
 		if !force {
 			return fmt.Errorf("database file %q already exists (use --force or -f to overwrite)", dbFile)
 		}

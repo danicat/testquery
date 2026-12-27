@@ -24,6 +24,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 
 	_ "embed"
@@ -44,12 +46,19 @@ func CreateTables(db *sql.DB) error {
 }
 
 func PopulateTablesWithOptions(db *sql.DB, pkgDirs []string, opts PopulateOptions) error {
-	testResults, err := collector.PopulateTestResults(context.Background(), db, pkgDirs)
+	tmpDir, err := os.MkdirTemp("", "testquery-cover-*")
+	if err != nil {
+		return fmt.Errorf("failed to create temporary coverage directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	coverProfile := filepath.Join(tmpDir, "coverage.out")
+
+	testResults, err := collector.PopulateTestResults(context.Background(), db, pkgDirs, coverProfile)
 	if err != nil {
 		return fmt.Errorf("failed to populate test results: %w", err)
 	}
 
-	if err := collector.PopulateCoverageResults(context.Background(), db, pkgDirs); err != nil {
+	if err := collector.PopulateCoverageResults(context.Background(), db, pkgDirs, coverProfile); err != nil {
 		return fmt.Errorf("failed to populate coverage results: %w", err)
 	}
 

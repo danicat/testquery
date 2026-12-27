@@ -1,6 +1,6 @@
 # TestQuery
 
-[![Go](https://github.com/danicat/testquery/actions/workflows/go.yml/badge.svg)](https://github.com/danicat/testquery/actions/workflows/go.yml)
+[![CI](https://github.com/danicat/testquery/actions/workflows/ci.yml/badge.svg)](https://github.com/danicat/testquery/actions/workflows/ci.yml)
 
 Test Query (tq) is a command line tool to query Go test results with a SQL interface. The idea of using SQL was inspired by a similar tool called OSQuery, which does the same for operating system metrics.
 

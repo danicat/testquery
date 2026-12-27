@@ -187,12 +187,14 @@ func TestPopulateTestResults(t *testing.T) {
 		t.Fatalf("Failed to create schema: %v", err)
 	}
 
-	testEvents, err := PopulateTestResults(context.Background(), db, []string{"./..."})
+	coverFile := filepath.Join(t.TempDir(), "integration-cover.out")
+
+	testEvents, err := PopulateTestResults(context.Background(), db, []string{"./..."}, coverFile)
 	if err != nil {
 		t.Fatalf("PopulateTestResults failed: %v", err)
 	}
 
-	if err := PopulateCoverageResults(context.Background(), db, []string{"./..."}); err != nil {
+	if err := PopulateCoverageResults(context.Background(), db, []string{"./..."}, coverFile); err != nil {
 		t.Fatalf("PopulateCoverageResults failed: %v", err)
 	}
 
@@ -202,6 +204,11 @@ func TestPopulateTestResults(t *testing.T) {
 
 	if err := PopulateCode(context.Background(), db, []string{"."}); err != nil {
 		t.Fatalf("PopulateCode failed: %v", err)
+	}
+
+	// Verify no stray coverage.out was written in CWD.
+	if _, err := os.Stat(filepath.Join(tmpDir, "coverage.out")); !os.IsNotExist(err) {
+		t.Errorf("expected no hardcoded coverage.out in CWD, stat err=%v", err)
 	}
 
 	// 1. Verify leaf_tests excludes the parent container TestAdd

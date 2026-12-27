@@ -59,7 +59,7 @@ test-cover: unit-test integration-test
 	@mkdir -p out
 	@echo "mode: count" > ./out/coverage.out
 	@tail -q -n +2 ./out/unit.cover ./out/integration.cover >> ./out/coverage.out
-	@go tool cover -func=coverage.out
+	@go tool cover -func=./out/coverage.out
 
 .PHONY: clean
 clean:

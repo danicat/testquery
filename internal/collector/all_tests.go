@@ -34,42 +34,84 @@ import (
 
 // TestEvent represents the structure of a test result event from `go test -json`.
 type TestEvent struct {
-	Time       time.Time `json:"time"`
-	Action     string    `json:"action"`
-	Package    string    `json:"package"`
-	Test       string    `json:"test"`
-	ParentTest *string   `json:"parent_test,omitempty"`
-	IsSubtest  int       `json:"is_subtest"`
-	IsParent   int       `json:"is_parent"`
-	Elapsed    *float64  `json:"elapsed,omitempty"`
-	Output     *string   `json:"output,omitempty"`
+	Time        time.Time `json:"time"`
+	Action      string    `json:"action"`
+	Package     string    `json:"package"`
+	Test        string    `json:"test"`
+	ParentTest  *string   `json:"parent_test,omitempty"`
+	IsSubtest   int       `json:"is_subtest"`
+	IsParent    int       `json:"is_parent"`
+	Elapsed     *float64  `json:"elapsed,omitempty"`
+	Output      *string   `json:"output,omitempty"`
+	FailedBuild string    `json:"FailedBuild,omitempty"`
 }
 
 // collectTestResults runs `go test -json` and parses the output.
-func collectTestResults(pkgDirs []string) ([]TestEvent, error) {
+func collectTestResults(pkgDirs []string, coverProfile string) ([]TestEvent, error) {
 	mc, err := resolveModuleContext(pkgDirs)
 	if err != nil {
 		return nil, err
 	}
 
-	args := []string{"test"}
-	args = append(args, pkgDirs...)
-	args = append(args, "-json", "-coverprofile=coverage.out")
+	args := []string{"test", "-json"}
+	if coverProfile != "" {
+		args = append(args, "-coverprofile="+coverProfile)
+	}
+	for _, dir := range pkgDirs {
+		args = append(args, mc.relativePackageArg(dir))
+	}
 
 	cmd := exec.Command("go", args...)
-	cmd.Dir = "." // Run from project root
+	if mc.projectRoot != "" {
+		cmd.Dir = mc.projectRoot
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	_ = cmd.Run()
+	runErr := cmd.Run()
 
-	tests, err := parseTestOutput(stdout.Bytes())
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse test output: %w. Output: %s", err, stderr.String())
+	tests, parseErr := parseTestOutput(stdout.Bytes())
+	if parseErr != nil {
+		return nil, fmt.Errorf("failed to parse test output: %w (stderr: %s)", parseErr, strings.TrimSpace(stderr.String()))
 	}
 
-	return filterAndEnrichTestEvents(tests, mc), nil
+	hasBuildFailure := false
+	for _, ev := range tests {
+		if ev.Action == "build-fail" || ev.FailedBuild != "" {
+			hasBuildFailure = true
+			break
+		}
+	}
+
+	enriched := filterAndEnrichTestEvents(tests, mc)
+	if runErr != nil {
+		hasTestFailure := false
+		for _, ev := range enriched {
+			if ev.Action == "fail" {
+				hasTestFailure = true
+				break
+			}
+		}
+		if hasBuildFailure || !hasTestFailure {
+			detail := strings.TrimSpace(stderr.String())
+			if detail == "" {
+				var buildOut strings.Builder
+				for _, ev := range tests {
+					if ev.Output != nil && (ev.Action == "build-output" || ev.Test == "") {
+						buildOut.WriteString(*ev.Output)
+					}
+				}
+				detail = strings.TrimSpace(buildOut.String())
+			}
+			if detail != "" {
+				return nil, fmt.Errorf("go test failed: %w: %s", runErr, detail)
+			}
+			return nil, fmt.Errorf("go test failed: %w", runErr)
+		}
+	}
+
+	return enriched, nil
 }
 
 func filterAndEnrichTestEvents(tests []TestEvent, mc *moduleContext) []TestEvent {
@@ -138,15 +180,22 @@ func parseTestOutput(output []byte) ([]TestEvent, error) {
 	return result, nil
 }
 
-func PopulateTestResults(ctx context.Context, db *sql.DB, pkgDirs []string) ([]TestEvent, error) {
-	testResults, err := collectTestResults(pkgDirs)
+func PopulateTestResults(ctx context.Context, db *sql.DB, pkgDirs []string, coverProfile string) ([]TestEvent, error) {
+	testResults, err := collectTestResults(pkgDirs, coverProfile)
 	if err != nil {
 		return nil, fmt.Errorf("failed to collect test results: %w", err)
 	}
 
-	const insertSQL = `INSERT OR REPLACE INTO all_tests ("time", "action", status, package, test, parent_test, is_subtest, is_parent, elapsed, "output") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+	stmt, err := db.Prepare(`INSERT OR REPLACE INTO all_tests ("time", "action", status, package, test, parent_test, is_subtest, is_parent, elapsed, "output") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`)
+	if err != nil {
+		return nil, fmt.Errorf("failed to prepare statement: %w", err)
+	}
+	defer func() {
+		_ = stmt.Close()
+	}()
+
 	for _, test := range testResults {
-		_, err = db.ExecContext(ctx, insertSQL, test.Time, test.Action, test.Action, test.Package, test.Test, test.ParentTest, test.IsSubtest, test.IsParent, test.Elapsed, test.Output)
+		_, err = stmt.Exec(test.Time, test.Action, test.Action, test.Package, test.Test, test.ParentTest, test.IsSubtest, test.IsParent, test.Elapsed, test.Output)
 		if err != nil {
 			return nil, fmt.Errorf("failed to insert test results: %w", err)
 		}

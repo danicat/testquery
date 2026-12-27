@@ -207,13 +207,20 @@ func (mc *moduleContext) resolveFileOnDisk(rawFile string) (string, error) {
 			if walkErr != nil {
 				return walkErr
 			}
-			if !info.IsDir() && (strings.HasSuffix(p, targetSuffix) || filepath.Base(p) == normFile) {
+			if info.IsDir() {
+				name := info.Name()
+				if p != mc.projectRoot && (strings.HasPrefix(name, ".") || name == "vendor") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if strings.HasSuffix(p, targetSuffix) || filepath.Base(p) == normFile {
 				abs, absErr := filepath.Abs(p)
 				if absErr != nil {
 					return absErr
 				}
 				foundPath = abs
-				return filepath.SkipDir
+				return filepath.SkipAll
 			}
 			return nil
 		})
@@ -245,4 +252,19 @@ func (mc *moduleContext) resolvePackageDir(pkgImportPath string) string {
 		}
 	}
 	return "."
+}
+
+func (mc *moduleContext) relativePackageArg(dir string) string {
+	if mc == nil || mc.projectRoot == "" || !filepath.IsAbs(dir) {
+		return dir
+	}
+	resolved := evalSymlinksClean(dir)
+	rel, err := filepath.Rel(mc.projectRoot, resolved)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return dir
+	}
+	if rel == "." || rel == "" {
+		return "."
+	}
+	return "./" + filepath.ToSlash(rel)
 }

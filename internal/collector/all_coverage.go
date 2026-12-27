@@ -45,9 +45,15 @@ type CoverageResult struct {
 	FunctionName    string `json:"function_name"`
 }
 
-func collectCoverageResults(pkgDirs []string) ([]CoverageResult, error) {
-	if _, err := os.Stat("coverage.out"); os.IsNotExist(err) {
+func collectCoverageResults(pkgDirs []string, coverProfile string) ([]CoverageResult, error) {
+	if coverProfile == "" {
 		return nil, nil
+	}
+	if _, err := os.Stat(coverProfile); err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to stat coverage profile %q: %w", coverProfile, err)
 	}
 
 	mc, err := resolveModuleContext(pkgDirs)
@@ -55,7 +61,7 @@ func collectCoverageResults(pkgDirs []string) ([]CoverageResult, error) {
 		return nil, err
 	}
 
-	profiles, err := cover.ParseProfiles("coverage.out")
+	profiles, err := cover.ParseProfiles(coverProfile)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse coverage profiles: %w", err)
 	}
@@ -87,17 +93,13 @@ func collectCoverageResults(pkgDirs []string) ([]CoverageResult, error) {
 	return results, nil
 }
 
-func PopulateCoverageResults(ctx context.Context, db *sql.DB, pkgDirs []string) error {
-	defer func() {
-		_ = os.Remove("coverage.out")
-	}()
-
-	coverageResults, err := collectCoverageResults(pkgDirs)
+func PopulateCoverageResults(ctx context.Context, db *sql.DB, pkgDirs []string, coverProfile string) error {
+	coverageResults, err := collectCoverageResults(pkgDirs, coverProfile)
 	if err != nil {
 		return fmt.Errorf("failed to collect coverage results: %w", err)
 	}
 
-	stmt, err := db.PrepareContext(ctx, `INSERT INTO all_coverage (package, file, start_line, start_col, end_line, end_col, stmt_num, count, function_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`)
+	stmt, err := db.Prepare(`INSERT INTO all_coverage (package, file, start_line, start_col, end_line, end_col, stmt_num, count, function_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`)
 	if err != nil {
 		return fmt.Errorf("failed to prepare statement: %w", err)
 	}
@@ -106,7 +108,7 @@ func PopulateCoverageResults(ctx context.Context, db *sql.DB, pkgDirs []string) 
 	}()
 
 	for _, result := range coverageResults {
-		_, err := stmt.ExecContext(ctx, result.Package, result.File, result.StartLine, result.StartColumn, result.EndLine, result.EndColumn, result.StatementNumber, result.Count, result.FunctionName)
+		_, err := stmt.Exec(result.Package, result.File, result.StartLine, result.StartColumn, result.EndLine, result.EndColumn, result.StatementNumber, result.Count, result.FunctionName)
 		if err != nil {
 			return fmt.Errorf("failed to insert coverage results: %w", err)
 		}

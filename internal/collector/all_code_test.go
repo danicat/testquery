@@ -74,3 +74,40 @@ func TestCollectCodeLines(t *testing.T) {
 		t.Errorf("collectCodeLines() got = %+v, want %+v", codeLines, expected)
 	}
 }
+
+func TestCollectCodeLines_NonRecursive(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module example.com/testmod\n\ngo 1.24\n"), 0644); err != nil {
+		t.Fatalf("Failed to write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "root.go"), []byte("package main\n"), 0644); err != nil {
+		t.Fatalf("Failed to write root.go: %v", err)
+	}
+	for _, nested := range []string{"sub", "vendor"} {
+		dir := filepath.Join(tmpDir, nested)
+		if err := os.Mkdir(dir, 0755); err != nil {
+			t.Fatalf("Failed to create %s: %v", nested, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "nested.go"), []byte("package nested\n"), 0644); err != nil {
+			t.Fatalf("Failed to write %s/nested.go: %v", nested, err)
+		}
+	}
+
+	codeLines, err := collectCodeLines([]string{tmpDir})
+	if err != nil {
+		t.Fatalf("collectCodeLines failed: %v", err)
+	}
+	for _, line := range codeLines {
+		if line.File != "root.go" {
+			t.Errorf("non-recursive collectCodeLines indexed unrequested file %q", line.File)
+		}
+	}
+	if len(codeLines) == 0 {
+		t.Fatalf("expected lines from root.go, got 0")
+	}
+
+	if _, err := collectCodeLines([]string{"./..."}); err == nil {
+		t.Errorf("expected error for unexpanded wildcard pattern, got nil")
+	}
+}
