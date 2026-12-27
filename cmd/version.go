@@ -22,17 +22,60 @@ package cmd
 
 import (
 	"fmt"
+	"runtime/debug"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
 
-var Version = "0.3.0"
+// Version may be injected at build time via -ldflags "-X github.com/danicat/testquery/cmd.Version=...".
+// When unset, tq derives its version from Go module build info (e.g. go install ...@vX.Y.Z or VCS metadata).
+var Version string
+
+func currentVersion() string {
+	info, _ := debug.ReadBuildInfo()
+	return resolveVersion(Version, info)
+}
+
+func resolveVersion(injected string, info *debug.BuildInfo) string {
+	if v := strings.TrimSpace(injected); v != "" {
+		return v
+	}
+
+	if info != nil {
+		if v := strings.TrimSpace(info.Main.Version); v != "" && v != "(devel)" {
+			return v
+		}
+
+		var revision string
+		var modified bool
+		for _, setting := range info.Settings {
+			switch setting.Key {
+			case "vcs.revision":
+				revision = setting.Value
+			case "vcs.modified":
+				modified = setting.Value == "true"
+			}
+		}
+		if revision != "" {
+			if len(revision) > 7 {
+				revision = revision[:7]
+			}
+			if modified {
+				return "devel+" + revision + "-dirty"
+			}
+			return "devel+" + revision
+		}
+	}
+
+	return "devel"
+}
 
 var versionCmd = &cobra.Command{
 	Use:   "version",
 	Short: "Print the version number of tq",
 	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Printf("tq version %s\n", Version)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "tq version %s\n", currentVersion())
 	},
 }
 

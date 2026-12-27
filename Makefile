@@ -1,6 +1,6 @@
 # Makefile for testquery
 
-VERSION := 0.3.0
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null)
 UNIT_TEST_PACKAGES := ./internal/...
 
 .PHONY: all
