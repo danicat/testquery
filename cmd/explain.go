@@ -43,6 +43,28 @@ func escapeLike(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
+func parseExplainTarget(target string) (string, int, error) {
+	idx := strings.LastIndex(target, ":")
+	if idx <= 0 || idx == len(target)-1 {
+		return "", 0, fmt.Errorf("invalid format, expected file:line")
+	}
+
+	filename := target[:idx]
+	if strings.TrimSpace(filename) == "" {
+		return "", 0, fmt.Errorf("invalid format, expected file:line")
+	}
+
+	line, err := strconv.Atoi(target[idx+1:])
+	if err != nil {
+		return "", 0, fmt.Errorf("invalid line number: %w", err)
+	}
+	if line <= 0 {
+		return "", 0, fmt.Errorf("invalid line number %d: must be greater than 0", line)
+	}
+
+	return filename, line, nil
+}
+
 func buildExplainQuery(filename string, line int) (string, []any) {
 	suffixPattern := "%/" + escapeLike(filename)
 	return explainQuery, []any{filename, suffixPattern, line, line}
@@ -64,17 +86,9 @@ Example:
 			return fmt.Errorf("cannot use --db (offline mode) and --pkg (live mode) together")
 		}
 
-		target := args[0]
-
-		parts := strings.Split(target, ":")
-		if len(parts) != 2 || parts[0] == "" {
-			return fmt.Errorf("invalid format, expected file:line")
-		}
-
-		filename := parts[0]
-		line, err := strconv.Atoi(parts[1])
+		filename, line, err := parseExplainTarget(args[0])
 		if err != nil {
-			return fmt.Errorf("invalid line number: %v", err)
+			return err
 		}
 
 		q, queryArgs := buildExplainQuery(filename, line)
